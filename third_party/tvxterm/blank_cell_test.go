@@ -12,13 +12,20 @@ import (
 // underlined, which tview renders as a full-width rule across the pane.
 func TestEmulatorBlankCellsDropTextAttributes(t *testing.T) {
 	e := NewEmulator(10, 3)
-	_, _ = e.Write([]byte("\x1b[1;4mwritten\x1b[2J"))
+	_, _ = e.Write([]byte("\x1b[1;4mwritten"))
 
-	ss := e.Snapshot()
-	if _, _, attr := ss.Cells[1][0].Style.Decompose(); attr&tcell.AttrUnderline != 0 {
+	// Written text keeps the pen's attributes.
+	if _, _, attr := e.Snapshot().Cells[0][0].Style.Decompose(); attr&(tcell.AttrUnderline|tcell.AttrBold) == 0 {
+		t.Fatal("written cell lost the pen's underline and bold")
+	}
+
+	_, _ = e.Write([]byte("\x1b[2J"))
+
+	_, _, attr := e.Snapshot().Cells[1][0].Style.Decompose()
+	if attr&tcell.AttrUnderline != 0 {
 		t.Fatal("blank cell after ED carries underline from the pen")
 	}
-	if _, _, attr := ss.Cells[1][0].Style.Decompose(); attr&tcell.AttrBold != 0 {
+	if attr&tcell.AttrBold != 0 {
 		t.Fatal("blank cell after ED carries bold from the pen")
 	}
 }
@@ -45,21 +52,34 @@ func TestEmulatorBlankCellsKeepPenColors(t *testing.T) {
 // Scrollback rows produced by line feed and scrolling are blank cells too, so
 // they must not carry the pen's attributes into the history the user scrolls.
 // Written text keeps its underline; only the erased cells must come out clean.
+//
+// The input scrolls two of its five lines off a 2-row screen, so both the live
+// screen and the scrolled view contain blank cells. On unfixed code the blanks
+// below the last written line inherit the pen's underline (10 of them here).
 func TestEmulatorScrolledBlankRowsDropTextAttributes(t *testing.T) {
-	e := NewEmulator(4, 2)
-	_, _ = e.Write([]byte("\x1b[4m1111\n2222\n3333"))
+	e := NewEmulator(6, 2)
+	_, _ = e.Write([]byte("\x1b[4mA\r\nB\r\nC\r\nD\r\nE"))
 
-	// SnapshotAt(2) shows two rows that have scrolled: one carrying written
-	// text, one blanked by the scroll.
-	ss := e.SnapshotAt(2)
-	for row := range ss.Cells {
-		for col, cell := range ss.Cells[row] {
-			if cell.Ch != ' ' {
-				continue
+	for _, offset := range []int{0, 2} {
+		ss := e.SnapshotAt(offset)
+		blank := 0
+		for row := range ss.Cells {
+			for col, cell := range ss.Cells[row] {
+				_, _, attr := cell.Style.Decompose()
+				if cell.Ch == ' ' {
+					blank++
+					if attr&tcell.AttrUnderline != 0 {
+						t.Fatalf("offset %d: blank cell (%d,%d) carries underline", offset, row, col)
+					}
+					continue
+				}
+				if attr&tcell.AttrUnderline == 0 {
+					t.Fatalf("offset %d: written cell (%d,%d) lost its underline", offset, row, col)
+				}
 			}
-			if _, _, attr := cell.Style.Decompose(); attr&tcell.AttrUnderline != 0 {
-				t.Fatalf("blank cell (%d,%d) in scrolled screen carries underline", row, col)
-			}
+		}
+		if blank == 0 {
+			t.Fatalf("offset %d: no blank cells on screen, test would be vacuous", offset)
 		}
 	}
 }
