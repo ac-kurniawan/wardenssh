@@ -1203,10 +1203,14 @@ func (e *Emulator) reset() {
 	e.state = stateGround
 }
 
+// blankCell is an erased cell: it takes the pen's colors (apps paint panels by
+// erasing with a background set) but none of its text attributes. Inheriting
+// underline or bold would draw a rule across every erased row.
 func (e *Emulator) blankCell() Cell {
+	fg, bg, _ := e.makeStyle().Decompose()
 	return Cell{
 		Ch:    ' ',
-		Style: e.makeStyle(),
+		Style: tcell.StyleDefault.Foreground(fg).Background(bg),
 		Width: 1,
 	}
 }
