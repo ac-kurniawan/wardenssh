@@ -1,9 +1,11 @@
 package tviewui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf8"
+
+	"github.com/mattn/go-runewidth"
 
 	"github.com/ac-kurniawan/wardenssh/internal/hosts"
 )
@@ -21,6 +23,13 @@ func rowLines(t *testing.T, pane *HostListPane, width int, subs ...string) []str
 		}
 	}
 	return out
+}
+
+var colorTag = regexp.MustCompile(`\[[^\[\]]*\]`)
+
+// visibleWidth is the printed width of a tview-formatted string.
+func visibleWidth(s string) int {
+	return runewidth.StringWidth(colorTag.ReplaceAllString(s, ""))
 }
 
 // TestHostRowColumnsFollowPaneWidth: the alias column must grow with the pane.
@@ -44,21 +53,21 @@ func TestHostRowColumnsFollowPaneWidth(t *testing.T) {
 }
 
 // TestHostRowFitsNarrowPane: the columns must give width back rather than
-// overflow the list, and the row must stay inside the pane.
+// overflow the list, including rows that carry a pw/BG badge — badges used to
+// push the alias column past its width and clip the source chip.
 func TestHostRowFitsNarrowPane(t *testing.T) {
-	pane := NewHostListPane(hosts.NewList([]hosts.Entry{
+	for _, e := range []hosts.Entry{
 		{Alias: "prod-db-01", HostName: "10.0.0.5", User: "ubuntu", Source: "vw:personal"},
-	}))
-	pane.Refresh()
-
-	for _, width := range []int{30, 35, 40, 44, 50, 60, 80} {
-		rows := rowLines(t, pane, width, "10.0.0.5")
-		if len(rows) != 1 {
-			t.Fatalf("width %d: host column not rendered:\n%s", width,
-				strings.Join(dumpRows(t, pane.Primitive(), width, 20), "\n"))
-		}
-		if got := utf8.RuneCountInString(rows[0]); got != width {
-			t.Errorf("width %d: row is %d cols, overflows the pane: %q", width, got, rows[0])
+		{Alias: "prod-db-01", HostName: "10.0.0.5", User: "ubuntu", Source: "vw:personal", AuthKind: "password"},
+	} {
+		for _, bg := range []bool{false, true} {
+			for _, width := range []int{24, 26, 30, 35, 40, 44, 50, 60, 80, 120} {
+				row := formatHostRowWithBG(e, width, true, bg)
+				if got := visibleWidth(row); got != width {
+					t.Errorf("width %d, pw=%v, bg=%v: row is %d cols: %q",
+						width, e.AuthKind == "password", bg, got, row)
+				}
+			}
 		}
 	}
 }
