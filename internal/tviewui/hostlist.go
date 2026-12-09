@@ -75,9 +75,9 @@ func NewHostListPane(hl *hosts.List) *HostListPane {
 		Bold(true))
 	p.list.SetHighlightFullLine(true)
 
-	// Header: faint uppercase column labels, not selectable. One fixed row
-	// above the list, mimics tview.Table header (row 0 fixed) but keeps List
-	// navigation clean. Updates on Refresh via updateHeader().
+	// Header: faint column labels, not selectable. One fixed row above the
+	// list, mimics tview.Table header (row 0 fixed) but keeps List navigation
+	// clean. Reflowed with the rows from the pane's draw hook.
 	p.header.SetBorder(false)
 	p.header.SetTextColor(InactiveBorder)
 
@@ -157,7 +157,34 @@ func NewHostListPane(hl *hosts.List) *HostListPane {
 		AddItem(p.scopeText, 1, 0, false).
 		AddItem(p.header, 1, 0, false).
 		AddItem(p.list, 0, 1, false)
+
+	// The row formatter is width-driven but the Flex only knows the pane's real
+	// width at draw time (and again after every terminal resize). Reflow the
+	// columns from the draw hook so the alias column takes the slack instead of
+	// being pinned to the constructor's 44-col default.
+	p.flex.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
+		p.syncRowWidth(width - 2) // -2: the list's left/right border
+		return x, y, width, height
+	})
 	return p
+}
+
+// syncRowWidth reflows every column at width and records it. Called from the
+// draw hook, so it must be a no-op when the width is unchanged; the list's own
+// Draw reads item text after the hook runs, so updates land in the same frame.
+func (p *HostListPane) syncRowWidth(width int) {
+	if width < 1 || width == p.rowWidth {
+		return
+	}
+	p.rowWidth = width
+	p.header.SetText(formatHeader(width))
+	selected := p.list.GetCurrentItem()
+	for i, e := range p.entries {
+		if i >= p.list.GetItemCount() {
+			break
+		}
+		p.list.SetItemText(i, formatHostRowWithBG(e, width, i == selected, p.isBackground(e)), "")
+	}
 }
 
 func (p *HostListPane) handleFilterKey(event *tcell.EventKey) *tcell.EventKey {
@@ -470,20 +497,50 @@ func (p *HostListPane) updateHeader() {
 	p.header.SetText(formatHeader(p.rowWidth))
 }
 
-func formatHeader(width int) string {
-	// Mirror row column widths.
-	addrW := 16
-	userW := 9
-	sourceW := 8
+// hostColumns holds the column widths shared by the header and the rows.
+// The alias is the column you scan by, so it soaks up the slack; when the pane
+// is too narrow for every column at its preferred size, the source chip gives
+// width back first, then the user, and the host last — an address is never
+// clipped just to show a longer alias.
+type hostColumns struct {
+	nameW, userW, addrW, sourceW int
+}
+
+func hostColumnWidths(width int) hostColumns {
+	c := hostColumns{userW: 9, addrW: 16, sourceW: 8}
 	if width < 50 {
-		userW = 6
+		c.userW = 6
 	}
-	prefixW := 4 // pointer(2)+glyph(1)+space(1)
-	nameW := width - prefixW - 1 - userW - 1 - addrW - 1 - sourceW
-	if nameW < 4 {
-		nameW = 4
+	const prefixW, gaps = 4, 3 // pointer+glyph+space, three column gaps
+	avail := width - prefixW - gaps
+
+	// Preferred: the alias takes every remaining column. Only when that would
+	// squeeze the alias below two columns (wide enough for "x…") do the other
+	// columns give width back, in the order user, source, host, each down to a
+	// floor that still shows part of the value. Anything still short at the
+	// floors comes out of the alias, and padRight clips the row.
+	deficit := 2 - (avail - c.userW - c.addrW - c.sourceW)
+	if deficit > 0 {
+		for _, d := range []struct {
+			w   *int
+			min int
+		}{{&c.userW, 1}, {&c.sourceW, 5}, {&c.addrW, 10}} {
+			take := min(deficit, *d.w-d.min)
+			*d.w -= take
+			deficit -= take
+		}
 	}
-	prefix := "    " // blank where pointer+glyph would be
+	c.nameW = max(1, avail-(c.userW+c.addrW+c.sourceW))
+	return c
+}
+
+func formatHeader(width int) string {
+	c := hostColumnWidths(width)
+	nameW, userW, addrW, sourceW := c.nameW, c.userW, c.addrW, c.sourceW
+	// Rows start two columns in (pointer + glyph) then one padding space; the
+	// header is not inside the list's border, so it needs 5 leading blanks to
+	// line its labels up with the row columns.
+	prefix := "     "
 	aliasLabel := padRight(truncateEllipsis("alias", nameW), nameW)
 	userLabel := padRight(truncateEllipsis("user", userW), userW)
 	hostLabel := padLeft(truncateEllipsis("host", addrW), addrW)
@@ -564,16 +621,8 @@ func formatHostRowWithBG(e hosts.Entry, width int, selected bool, isBackground b
 	}
 	prefix := pointer + glyph + " "
 
-	addrW := 16 // IPv4 = 15 cols, Tailscale domain = 16
-	userW := 9
-	sourceW := 8
-	if width < 50 {
-		userW = 6
-	}
-	nameW := width - runewidth.StringWidth(prefix) - 1 - userW - 1 - addrW - 1 - sourceW
-	if nameW < 4 {
-		nameW = 4
-	}
+	c := hostColumnWidths(width)
+	nameW, userW, addrW, sourceW := c.nameW, c.userW, c.addrW, c.sourceW
 	// Build suffix badges: pw (yellow) + BG (amber) — both foreground-only.
 	// Visual suffix is " pw" / " BG" (3ch each) — tags are not counted for width.
 	suffixTags := ""
