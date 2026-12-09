@@ -600,6 +600,22 @@ func (e *Emulator) handleCSIByte(b byte) {
 	e.state = stateGround
 	e.wrapPending = false
 
+	// Private-prefix CSI ("\x1b[>4m" modifyOtherKeys, "\x1b[?u" kitty keyboard)
+	// is not the standard sequence sharing its final byte: dispatching
+	// "\x1b[>4m" as SGR would underline every subsequent cell, and "\x1b[?u"
+	// would restore a cursor the app never saved. Only the private sequences a
+	// terminal implements are dispatched.
+	if rawParams != "" && strings.ContainsRune("<=>?", rune(rawParams[0])) {
+		switch b {
+		case 'h', 'l':
+			e.applyMode(rawParams, params, b == 'h')
+		case 'n':
+			e.handleDeviceStatusReport(params)
+		case 'c':
+			e.handleDeviceAttributes(rawParams, params)
+		}
+		return
+	}
 	switch b {
 	case 'A':
 		e.cursorY = clamp(e.cursorY-defaultOne(params, 0), e.originTop(), e.originBottom())
@@ -815,7 +831,12 @@ func (e *Emulator) lineFeed() {
 	bottom := e.activeScrollBottom()
 	if e.cursorY == bottom {
 		e.scrollUpInRegion(1, e.activeScrollTop(), bottom)
-	} else {
+		return
+	}
+	// A cursor below a DECSTBM region still advances, but it must stop at the
+	// page bottom: cursorY outside the grid makes putRune drop every following
+	// byte, freezing the pane on stale content while the app keeps drawing.
+	if e.cursorY < e.rows-1 {
 		e.cursorY++
 	}
 }
@@ -826,6 +847,10 @@ func (e *Emulator) index() {
 		e.scrollUpInRegion(1, e.activeScrollTop(), bottom)
 		return
 	}
+	// DEC Index stops at the page bottom. With a DECSTBM region set and the
+	// cursor parked below it, cursorY must still not leave the grid: an
+	// out-of-range row makes putRune drop every later byte, so the pane freezes
+	// on stale content while the app keeps drawing.
 	if e.cursorY < e.rows-1 {
 		e.cursorY++
 	}
