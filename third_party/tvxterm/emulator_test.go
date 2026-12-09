@@ -849,3 +849,42 @@ func TestEmulatorScrollDown(t *testing.T) {
 		t.Fatalf("expected first row content shifted down, got %q", got)
 	}
 }
+
+// A cursor parked below a DECSTBM scroll region must not index past the last
+// row. cursorY outside the grid makes putRune drop every following byte, which
+// is how a full-screen TUI freezes on stale content while the app keeps drawing.
+func TestEmulatorIndexBelowScrollRegionStaysOnGrid(t *testing.T) {
+	e := NewEmulator(10, 5)
+
+	_, _ = e.Write([]byte("\x1b[2;3r"))    // scroll region rows 2..3
+	_, _ = e.Write([]byte("\x1b[5;1Habc")) // cursor to the last row, below the region
+	_, _ = e.Write([]byte("\n\nX"))        // indexes plus a printable
+
+	ss := e.Snapshot()
+	if ss.CursorY != 4 {
+		t.Fatalf("cursorY escaped the grid: got %d, want 4", ss.CursorY)
+	}
+	if got := ss.Cells[4][0].Ch; got != 'X' {
+		t.Fatalf("byte after indexing was dropped: row 4 col 0 = %q, want 'X'", got)
+	}
+}
+
+// Private-prefix CSI is not the standard sequence that shares its final byte:
+// "\x1b[>4m" (modifyOtherKeys) must not be applied as SGR underline.
+func TestEmulatorIgnoresModifyOtherKeys(t *testing.T) {
+	e := NewEmulator(20, 3)
+
+	_, _ = e.Write([]byte("\x1b[>4mAB"))
+	ss := e.Snapshot()
+
+	_, _, attr := ss.Cells[0][0].Style.Decompose()
+	if attr&8 != 0 {
+		t.Fatalf("private CSI \\x1b[>4m wrongly set underline on following cells")
+	}
+	if got := ss.Cells[0][0].Ch; got != 'A' {
+		t.Fatalf("expected A at col 0, got %q", got)
+	}
+	if got := ss.Cells[0][1].Ch; got != 'B' {
+		t.Fatalf("expected B at col 1, got %q", got)
+	}
+}
