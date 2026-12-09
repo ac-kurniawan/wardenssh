@@ -475,19 +475,11 @@ func formatHeader(width int) string {
 	addrW := 16
 	userW := 9
 	sourceW := 8
-	showSource := true
-	if width < 60 {
-		showSource = false
-		sourceW = 0
-	}
 	if width < 50 {
 		userW = 6
 	}
 	prefixW := 4 // pointer(2)+glyph(1)+space(1)
-	nameW := width - prefixW - 1 - userW - 1 - addrW
-	if showSource {
-		nameW -= 1 + sourceW
-	}
+	nameW := width - prefixW - 1 - userW - 1 - addrW - 1 - sourceW
 	if nameW < 4 {
 		nameW = 4
 	}
@@ -496,10 +488,8 @@ func formatHeader(width int) string {
 	userLabel := padRight(truncateEllipsis("user", userW), userW)
 	hostLabel := padLeft(truncateEllipsis("host", addrW), addrW)
 	line := prefix + aliasLabel + " " + "[#64748B]" + tview.Escape(userLabel) + "[-]" + " " + "[#64748B]" + tview.Escape(hostLabel) + "[-]"
-	if showSource {
-		srcLabel := padLeft("source", sourceW)
-		line += " " + "[#64748B]" + tview.Escape(srcLabel) + "[-]"
-	}
+	srcLabel := padLeft("source", sourceW)
+	line += " " + "[#64748B]" + tview.Escape(srcLabel) + "[-]"
 	return line
 }
 
@@ -577,18 +567,10 @@ func formatHostRowWithBG(e hosts.Entry, width int, selected bool, isBackground b
 	addrW := 16 // IPv4 = 15 cols, Tailscale domain = 16
 	userW := 9
 	sourceW := 8
-	showSource := true
-	if width < 60 {
-		showSource = false
-		sourceW = 0
-	}
 	if width < 50 {
 		userW = 6
 	}
-	nameW := width - runewidth.StringWidth(prefix) - 1 - userW - 1 - addrW
-	if showSource {
-		nameW -= 1 + sourceW
-	}
+	nameW := width - runewidth.StringWidth(prefix) - 1 - userW - 1 - addrW - 1 - sourceW
 	if nameW < 4 {
 		nameW = 4
 	}
@@ -647,30 +629,28 @@ func formatHostRowWithBG(e hosts.Entry, width int, selected bool, isBackground b
 	// Source chip: personal (sky) or local (slate), right-aligned.
 	var parts []string
 	parts = append(parts, prefix+aliasPart, userCell, hostCell)
-	if showSource {
-		src := e.Source
-		label := ""
-		if src == "file" {
-			label = "local"
-		} else {
-			label = strings.TrimPrefix(src, "vw:")
-			if label == "" {
-				label = src
-			}
+	src := e.Source
+	label := ""
+	if src == "file" {
+		label = "local"
+	} else {
+		label = strings.TrimPrefix(src, "vw:")
+		if label == "" {
+			label = src
 		}
-		srcPlain := label
-		if runewidth.StringWidth(srcPlain) > sourceW {
-			srcPlain = runewidth.Truncate(srcPlain, sourceW, "…")
-		}
-		srcPlain = padLeft(srcPlain, sourceW)
-		var srcCell string
-		if src == "file" {
-			srcCell = fmt.Sprintf("[#94A3B8]%s[-]", tview.Escape(srcPlain))
-		} else {
-			srcCell = fmt.Sprintf("[#38BDF8]%s[-]", tview.Escape(srcPlain))
-		}
-		parts = append(parts, srcCell)
 	}
+	srcPlain := label
+	if runewidth.StringWidth(srcPlain) > sourceW {
+		srcPlain = runewidth.Truncate(srcPlain, sourceW, "…")
+	}
+	srcPlain = padLeft(srcPlain, sourceW)
+	var srcCell string
+	if src == "file" {
+		srcCell = fmt.Sprintf("[#94A3B8]%s[-]", tview.Escape(srcPlain))
+	} else {
+		srcCell = fmt.Sprintf("[#38BDF8]%s[-]", tview.Escape(srcPlain))
+	}
+	parts = append(parts, srcCell)
 	line := strings.Join(parts, " ")
 	return padRight(line, width)
 }

@@ -336,5 +336,66 @@ func TestFilterInputCaptureCtrlETriggersEdit(t *testing.T) {
 	}
 }
 
+// TestHostRowShowsSourceColumnAtDefaultWidth: the origin column is the whole
+// point — a file entry renders the "local" chip and a vault entry renders its
+// vault name, at the pane's default row width (44), with no SetRowWidth call.
+func TestHostRowShowsSourceColumnAtDefaultWidth(t *testing.T) {
+	row := tviewui.FormatHostRowWithBGForTest(hosts.Entry{
+		Alias: "prod-db-01", HostName: "10.0.0.5", Source: "file",
+	}, 44, false, false)
+	if !strings.Contains(row, "local") {
+		t.Errorf("file row missing 'local' source chip: %q", row)
+	}
 
+	vaultRow := tviewui.FormatHostRowWithBGForTest(hosts.Entry{
+		Alias: "ci-box", HostName: "10.1.0.10", Source: "vw:personal",
+	}, 44, false, false)
+	if !strings.Contains(vaultRow, "personal") {
+		t.Errorf("vault row missing vault name chip: %q", vaultRow)
+	}
+}
 
+// TestHostListPaneHeaderShowsSourceAtDefaultWidth: the header carries the
+// "source" label even though the pane never widens beyond 44.
+func TestHostListPaneHeaderShowsSourceAtDefaultWidth(t *testing.T) {
+	pane := tviewui.NewHostListPane(sampleHostList())
+	pane.Refresh()
+	if !strings.Contains(pane.HeaderText(), "source") {
+		t.Errorf("header missing 'source' label: %q", pane.HeaderText())
+	}
+}
+
+// TestHostListPaneSelectedRowShowsSourceAtDefaultWidth: end-to-end through the
+// pane — no SetRowWidth, default 44 — the selected row still carries the chip.
+func TestHostListPaneSelectedRowShowsSourceAtDefaultWidth(t *testing.T) {
+	pane := tviewui.NewHostListPane(sampleHostList())
+	pane.Refresh()
+	if !strings.Contains(pane.SelectedRenderText(), "local") {
+		t.Errorf("selected file row missing 'local' chip: %q", pane.SelectedRenderText())
+	}
+}
+
+// TestHostRowShowsSourceAtNarrowWidth: shrinking the pane must truncate the
+// alias, never drop the origin column.
+func TestHostRowShowsSourceAtNarrowWidth(t *testing.T) {
+	row := tviewui.FormatHostRowWithBGForTest(hosts.Entry{
+		Alias: "prod-db-01", HostName: "10.0.0.5", Source: "vw:personal",
+	}, 40, false, false)
+	if !strings.Contains(row, "personal") {
+		t.Errorf("narrow row dropped source chip: %q", row)
+	}
+}
+
+// TestHostRowTruncatesLongVaultName: a vault name wider than the 8-col chip is
+// ellipsized in place rather than overflowing into the host column.
+func TestHostRowTruncatesLongVaultName(t *testing.T) {
+	row := tviewui.FormatHostRowWithBGForTest(hosts.Entry{
+		Alias: "ci-box", HostName: "10.1.0.10", Source: "vw:production-vault",
+	}, 44, false, false)
+	if !strings.Contains(row, "…") {
+		t.Errorf("long vault name not truncated: %q", row)
+	}
+	if strings.Contains(row, "production-vault") {
+		t.Errorf("vault name overflowed the 8-col chip: %q", row)
+	}
+}
