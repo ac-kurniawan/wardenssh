@@ -625,35 +625,36 @@ func formatHostRowWithBG(e hosts.Entry, width int, selected bool, isBackground b
 	nameW, userW, addrW, sourceW := c.nameW, c.userW, c.addrW, c.sourceW
 	// Build suffix badges: pw (yellow) + BG (amber) — both foreground-only.
 	// Visual suffix is " pw" / " BG" (3ch each) — tags are not counted for width.
-	suffixTags := ""
-	suffixVisual := ""
+	// A badge that does not fit beside the alias is dropped rather than pinned
+	// on: adding it would push the alias column past nameW and shove the host
+	// and source columns out of the pane.
+	var suffixTags, suffixVisual string
 	if e.AuthKind == "password" {
-		suffixTags += " [yellow]pw[-]"
 		suffixVisual += " pw"
 	}
 	if isBackground {
-		suffixTags += " [orange]BG[-]"
 		suffixVisual += " BG"
 	}
+	// Keep at least one column of alias visible beside the badges.
 	suffixVisualLen := runewidth.StringWidth(suffixVisual)
-
-	var aliasPart string
-	if suffixTags != "" {
-		aliasMax := nameW - suffixVisualLen
-		if aliasMax < 1 {
-			aliasMax = 1
-		}
-		aliasTrunc := truncateEllipsis(e.Alias, aliasMax)
-		// Tagged aliasPart: truncated alias + colored badges
-		aliasPart = aliasTrunc + suffixTags
-		// Pad visual width to nameW: visual = aliasTrunc + suffixVisual
-		visualW := runewidth.StringWidth(aliasTrunc) + suffixVisualLen
-		if visualW < nameW {
-			aliasPart += strings.Repeat(" ", nameW-visualW)
-		}
+	aliasMax := nameW - suffixVisualLen
+	if aliasMax < 1 {
+		// Not enough room for badges: drop them and keep the alias legible.
+		suffixTags, suffixVisual, aliasMax = "", "", nameW
+		suffixVisualLen = 0
 	} else {
-		aliasPart = truncateEllipsis(e.Alias, nameW)
-		aliasPart = padRight(aliasPart, nameW)
+		if e.AuthKind == "password" {
+			suffixTags += " [yellow]pw[-]"
+		}
+		if isBackground {
+			suffixTags += " [orange]BG[-]"
+		}
+	}
+	aliasTrunc := truncateEllipsis(e.Alias, aliasMax)
+	aliasPart := aliasTrunc + suffixTags
+	// Pad visual width to nameW: visual = aliasTrunc + suffixVisual.
+	if w := runewidth.StringWidth(aliasTrunc) + suffixVisualLen; w < nameW {
+		aliasPart += strings.Repeat(" ", nameW-w)
 	}
 
 	// User column: left-aligned, muted, "—" if empty.
