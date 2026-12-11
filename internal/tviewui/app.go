@@ -316,6 +316,11 @@ func (a *App) SkipSetup() {
 // TriggerSync performs vault sync in a background goroutine and updates the
 // host pane sync status header and host entries upon completion. Returns a channel
 // that closes when the sync finishes.
+//
+// Nothing here may queue a tview update on the caller's goroutine: Ctrl+R (and
+// the background ticker) reach this function from the event loop or from code
+// that waits for it, and QueueUpdateDraw blocks until the event loop drains the
+// update — queued from the loop itself, that deadlocks the whole TUI.
 func (a *App) TriggerSync() <-chan struct{} {
 	done := make(chan struct{})
 	a.syncMu.Lock()
@@ -326,14 +331,6 @@ func (a *App) TriggerSync() <-chan struct{} {
 	}
 	a.syncing = true
 	a.syncMu.Unlock()
-	a.queueUpdateDraw(func() {
-		const status = "Syncing…"
-		a.hostPane.SetSyncStatus(status)
-		a.hostPane.Refresh()
-		if a.topBar != nil {
-			a.topBar.SetSyncStatus(status)
-		}
-	})
 
 	go func() {
 		defer close(done)
@@ -342,6 +339,14 @@ func (a *App) TriggerSync() <-chan struct{} {
 			a.syncing = false
 			a.syncMu.Unlock()
 		}()
+		const syncingStatus = "Syncing…"
+		a.queueUpdateDraw(func() {
+			a.hostPane.SetSyncStatus(syncingStatus)
+			a.hostPane.Refresh()
+			if a.topBar != nil {
+				a.topBar.SetSyncStatus(syncingStatus)
+			}
+		})
 		if a.deps.VaultCli == nil {
 			return
 		}
@@ -357,20 +362,6 @@ func (a *App) TriggerSync() <-chan struct{} {
 			err = a.deps.VaultCli.Sync()
 		}
 
-		if err == nil {
-			if vEntries, errEntries := appVaultEntries(a.deps.VaultCli); errEntries == nil {
-				for _, src := range a.deps.VaultCli.Sources() {
-					var srcEntries []hosts.Entry
-					for _, e := range vEntries {
-						if e.Source == src.Name() {
-							srcEntries = append(srcEntries, e)
-						}
-					}
-					a.hostList.ReplaceVaultEntries(src.Name(), srcEntries)
-				}
-			}
-		}
-
 		var status string
 		if err != nil {
 			status = "[red]Sync failed (offline)[-]"
@@ -378,7 +369,22 @@ func (a *App) TriggerSync() <-chan struct{} {
 			status = fmt.Sprintf("Synced %s", time.Now().Format("15:04"))
 		}
 
+		// Replace the entries on the event loop too: hosts.List is read by the
+		// panes, so mutating it from this goroutine races the next draw.
 		a.queueUpdateDraw(func() {
+			if err == nil {
+				if vEntries, errEntries := appVaultEntries(a.deps.VaultCli); errEntries == nil {
+					for _, src := range a.deps.VaultCli.Sources() {
+						var srcEntries []hosts.Entry
+						for _, e := range vEntries {
+							if e.Source == src.Name() {
+								srcEntries = append(srcEntries, e)
+							}
+						}
+						a.hostList.ReplaceVaultEntries(src.Name(), srcEntries)
+					}
+				}
+			}
 			a.hostPane.SetSyncStatus(status)
 			a.hostPane.Refresh()
 			if a.topBar != nil {
