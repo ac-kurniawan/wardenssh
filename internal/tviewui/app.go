@@ -361,6 +361,22 @@ func (a *App) TriggerSync() <-chan struct{} {
 		} else {
 			err = a.deps.VaultCli.Sync()
 		}
+		// Decrypt off the event loop: appVaultEntries walks every cipher and
+		// decrypts it, and SyncAll just invalidated the decrypted-item cache,
+		// so this is a full-vault decrypt. Running it in the queued callback
+		// would freeze the TUI for as long as the decrypt takes.
+		var srcEntries map[string][]hosts.Entry
+		if err == nil {
+			if vEntries, errEntries := appVaultEntries(a.deps.VaultCli); errEntries == nil {
+				srcEntries = make(map[string][]hosts.Entry)
+				for _, src := range a.deps.VaultCli.Sources() {
+					srcEntries[src.Name()] = nil
+				}
+				for _, e := range vEntries {
+					srcEntries[e.Source] = append(srcEntries[e.Source], e)
+				}
+			}
+		}
 
 		var status string
 		if err != nil {
@@ -369,21 +385,11 @@ func (a *App) TriggerSync() <-chan struct{} {
 			status = fmt.Sprintf("Synced %s", time.Now().Format("15:04"))
 		}
 
-		// Replace the entries on the event loop too: hosts.List is read by the
-		// panes, so mutating it from this goroutine races the next draw.
+		// Only the hosts.List mutation is queued: the panes read it on the
+		// event loop, so replacing it from this goroutine races the next draw.
 		a.queueUpdateDraw(func() {
-			if err == nil {
-				if vEntries, errEntries := appVaultEntries(a.deps.VaultCli); errEntries == nil {
-					for _, src := range a.deps.VaultCli.Sources() {
-						var srcEntries []hosts.Entry
-						for _, e := range vEntries {
-							if e.Source == src.Name() {
-								srcEntries = append(srcEntries, e)
-							}
-						}
-						a.hostList.ReplaceVaultEntries(src.Name(), srcEntries)
-					}
-				}
+			for source, entries := range srcEntries {
+				a.hostList.ReplaceVaultEntries(source, entries)
 			}
 			a.hostPane.SetSyncStatus(status)
 			a.hostPane.Refresh()
