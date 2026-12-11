@@ -313,9 +313,21 @@ func (a *App) SkipSetup() {
 	a.overlay.RemovePage("setup")
 }
 
+// sourceEntries pairs a vault source with the host rows replacing its current
+// ones. Ordering matters: rows are appended in this order.
+type sourceEntries struct {
+	source  string
+	entries []hosts.Entry
+}
+
 // TriggerSync performs vault sync in a background goroutine and updates the
 // host pane sync status header and host entries upon completion. Returns a channel
 // that closes when the sync finishes.
+//
+// Nothing here may queue a tview update on the caller's goroutine: Ctrl+R (and
+// the background ticker) reach this function from the event loop or from code
+// that waits for it, and QueueUpdateDraw blocks until the event loop drains the
+// update — queued from the loop itself, that deadlocks the whole TUI.
 func (a *App) TriggerSync() <-chan struct{} {
 	done := make(chan struct{})
 	a.syncMu.Lock()
@@ -326,14 +338,6 @@ func (a *App) TriggerSync() <-chan struct{} {
 	}
 	a.syncing = true
 	a.syncMu.Unlock()
-	a.queueUpdateDraw(func() {
-		const status = "Syncing…"
-		a.hostPane.SetSyncStatus(status)
-		a.hostPane.Refresh()
-		if a.topBar != nil {
-			a.topBar.SetSyncStatus(status)
-		}
-	})
 
 	go func() {
 		defer close(done)
@@ -342,6 +346,14 @@ func (a *App) TriggerSync() <-chan struct{} {
 			a.syncing = false
 			a.syncMu.Unlock()
 		}()
+		const syncingStatus = "Syncing…"
+		a.queueUpdateDraw(func() {
+			a.hostPane.SetSyncStatus(syncingStatus)
+			a.hostPane.Refresh()
+			if a.topBar != nil {
+				a.topBar.SetSyncStatus(syncingStatus)
+			}
+		})
 		if a.deps.VaultCli == nil {
 			return
 		}
@@ -356,17 +368,25 @@ func (a *App) TriggerSync() <-chan struct{} {
 		} else {
 			err = a.deps.VaultCli.Sync()
 		}
-
+		// Decrypt off the event loop: appVaultEntries walks every cipher and
+		// decrypts it, and SyncAll just invalidated the decrypted-item cache,
+		// so this is a full-vault decrypt. Running it in the queued callback
+		// would freeze the TUI for as long as the decrypt takes. Keep the
+		// Sources() order — a map would shuffle vault rows between syncs.
+		var replaces []sourceEntries
 		if err == nil {
 			if vEntries, errEntries := appVaultEntries(a.deps.VaultCli); errEntries == nil {
 				for _, src := range a.deps.VaultCli.Sources() {
-					var srcEntries []hosts.Entry
-					for _, e := range vEntries {
-						if e.Source == src.Name() {
-							srcEntries = append(srcEntries, e)
-						}
+					replaces = append(replaces, sourceEntries{source: src.Name()})
+				}
+				index := make(map[string]int, len(replaces))
+				for i, r := range replaces {
+					index[r.source] = i
+				}
+				for _, e := range vEntries {
+					if i, ok := index[e.Source]; ok {
+						replaces[i].entries = append(replaces[i].entries, e)
 					}
-					a.hostList.ReplaceVaultEntries(src.Name(), srcEntries)
 				}
 			}
 		}
@@ -378,7 +398,12 @@ func (a *App) TriggerSync() <-chan struct{} {
 			status = fmt.Sprintf("Synced %s", time.Now().Format("15:04"))
 		}
 
+		// Only the hosts.List mutation is queued: the panes read it on the
+		// event loop, so replacing it from this goroutine races the next draw.
 		a.queueUpdateDraw(func() {
+			for _, r := range replaces {
+				a.hostList.ReplaceVaultEntries(r.source, r.entries)
+			}
 			a.hostPane.SetSyncStatus(status)
 			a.hostPane.Refresh()
 			if a.topBar != nil {
