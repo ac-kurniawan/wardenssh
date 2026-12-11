@@ -61,12 +61,12 @@ func TestCtrlRSyncKeepsEventLoopAlive(t *testing.T) {
 
 	screen.InjectKey(tcell.KeyCtrlR, 0, tcell.ModNone)
 
-	// Each barrier round-trip is a safe read from the event loop, and proves
-	// the loop is still serving updates while the sync is in flight.
+	// Each probe is a bounded barrier round-trip: it reads the title from the
+	// event loop and gives up instead of blocking, so a deadlocked loop fails
+	// here with a named error rather than hanging until the package timeout.
 	waitFor(t, `"Syncing…" to be painted while Sync is blocked`, func() bool {
-		var title string
-		app.app.QueueUpdateDraw(func() { title = app.hostPane.Title() })
-		return strings.Contains(title, "Syncing")
+		title, ok := peekTitle(app)
+		return ok && strings.Contains(title, "Syncing")
 	})
 	select {
 	case <-vc.entered:
@@ -76,16 +76,48 @@ func TestCtrlRSyncKeepsEventLoopAlive(t *testing.T) {
 
 	close(vc.release)
 	waitFor(t, "sync status to land on the title", func() bool {
-		var title string
-		app.app.QueueUpdateDraw(func() { title = app.hostPane.Title() })
-		return strings.Contains(title, "Synced")
+		title, ok := peekTitle(app)
+		return ok && strings.Contains(title, "Synced")
 	})
 
 	// The loop still serves keys after the sync.
 	screen.InjectKey(tcell.KeyCtrlS, 0, tcell.ModNone)
 	waitFor(t, "Ctrl+S to open the scope modal", func() bool {
-		var inScope bool
-		app.app.QueueUpdateDraw(func() { inScope = app.inScope })
-		return inScope
+		inScope, ok := peekScope(app)
+		return ok && inScope
 	})
+}
+
+// peekTitle reads the list title from the event loop, or reports false when the
+// loop does not answer within probeTimeout (deadlocked, or stopped).
+func peekTitle(app *App) (string, bool) {
+	var title string
+	ok := probe(app, func() { title = app.hostPane.Title() })
+	return title, ok
+}
+
+// peekScope reports whether the scope modal is open, or false when the loop
+// does not answer.
+func peekScope(app *App) (bool, bool) {
+	var inScope bool
+	ok := probe(app, func() { inScope = app.inScope })
+	return inScope, ok
+}
+
+const probeTimeout = 500 * time.Millisecond
+
+// probe queues fn on the event loop and waits for it, giving up after
+// probeTimeout so a wedged loop yields a test failure instead of a hang.
+func probe(app *App, fn func()) bool {
+	done := make(chan struct{})
+	go func() {
+		app.app.QueueUpdateDraw(fn)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(probeTimeout):
+		return false
+	}
 }

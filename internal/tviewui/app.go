@@ -313,14 +313,6 @@ func (a *App) SkipSetup() {
 	a.overlay.RemovePage("setup")
 }
 
-// TriggerSync performs vault sync in a background goroutine and updates the
-// host pane sync status header and host entries upon completion. Returns a channel
-// that closes when the sync finishes.
-//
-// Nothing here may queue a tview update on the caller's goroutine: Ctrl+R (and
-// the background ticker) reach this function from the event loop or from code
-// that waits for it, and QueueUpdateDraw blocks until the event loop drains the
-// update — queued from the loop itself, that deadlocks the whole TUI.
 // sourceEntries pairs a vault source with the host rows replacing its current
 // ones. Ordering matters: rows are appended in this order.
 type sourceEntries struct {
